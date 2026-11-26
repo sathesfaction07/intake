@@ -1,0 +1,121 @@
+# Intake
+
+Claim documents dropped into a Cloud Storage bucket become routed decisions (approve
+automatically, send to a person with reasons, or reject as unreadable) exactly once.
+That holds even though Pub/Sub delivers at least once, Cloud Run instances die mid-document,
+and the model that reads the documents runs out of quota.
+
+**Engagement readout:** [ENGAGEMENT.md](ENGAGEMENT.md) covers the customer, discovery, rollout
+plan and what is still unmeasured.
+
+---
+
+## The problem
+
+A claims team receives first-notice-of-loss documents by email and re-keys them into the
+claims system by hand. Volume doubles after storms, which is exactly when the backlog matters
+most. The first automation attempt was a script that read the shared mailbox every five
+minutes. It processed some documents twice and silently skipped others whenever it crashed,
+and nobody could say which.
+
+The real requirement was never "read PDFs". It was "every document is handled once, and we
+can prove it".
+
+## How a document flows
+
+```
+ upload ──► gs://…-intake-inbox (versioned: a re-upload is a new document)
+              │ OBJECT_FINALIZE notification
+              ▼
+           Pub/Sub topic ──► push subscription ──► Cloud Run worker
+              retries with backoff 10 s → 600 s       │ lease the document version (Firestore transaction)
+              after 10 attempts → dead-letter topic   │ read the file, extract fields, validate
+                                                      │ save the outcome  (outbox)
+                                                      │ publish to its route, mark routed
+                                                      ▼
+                         intake-auto  ·  intake-review (with reasons)  ·  intake-rejected
+```
+
+## How "exactly once" holds
+
+| What goes wrong | What happens | Test |
+|:--|:--|:--|
+| Pub/Sub delivers the same event 3 times | The first delivery takes the lease; the others find it busy or done. One extraction, one routed outcome | `test_duplicate_deliveries_produce_one_outcome` |
+| The instance dies mid-document | No response, so Pub/Sub redelivers after the ack deadline. The lease has expired, the next worker takes over, and a stale token fences the dead one out | `test_a_worker_dying_mid_document_…` |
+| Routing fails after extraction | The outcome is already saved (outbox). The redelivery re-sends it **without calling the model again** | `test_a_routing_failure_reuses_the_stored_outcome` |
+| The model returns 429 | The worker answers 503; Pub/Sub redelivers with the subscription's exponential backoff. The simulator ignores Retry-After, as Pub/Sub push does | `test_quota_errors_are_retried_…` |
+| A corrupt PDF, a scan, an image with no model | Rejected once, with the reason. Never retried, because it would never succeed | `test_unreadable_files_are_rejected_once_…` |
+| An unexpected bug | 500, retried, and after 10 attempts the message goes to the dead-letter topic with its error history in Firestore | `test_persistent_failures_end_in_the_dead_letter_queue` |
+| Too much work for one instance | Past 4 documents in flight the worker answers 429 at once, so Pub/Sub slows down instead of the instance queueing work it cannot finish | `test_capacity_limit_…` |
+
+**A chaos run.** 100 documents with random crashes, quota errors, duplicate deliveries and
+routing outages, through a simulated push subscription. **Measured:** every document settles
+exactly once, either routed or dead-lettered, and every $7,500 claim reaches a person.
+
+**A finding that changed the configuration.** The first design leased each document for 300
+seconds. The simulation showed that a document whose worker crashed then spent all of Pub/Sub's
+redeliveries being told "busy", and ended in the dead-letter queue without ever being retried.
+The lease must expire inside the retry window. `intake.config` now holds the rule and the
+numbers:
+
+- the lease and the Cloud Run timeout are 120 s;
+- the ack deadline is 150 s;
+- Pub/Sub makes up to 10 attempts.
+
+A test keeps the Terraform defaults equal to those numbers, and another keeps the stranding
+case as a regression test.
+
+## What is in the repository
+
+| Part | Where |
+|:--|:--|
+| The worker: lease, extract, validate, outbox, route | `src/intake/worker.py` |
+| The HTTP endpoint for Pub/Sub push and Eventarc CloudEvents | `src/intake/app.py` |
+| Platform interfaces, with in-memory adapters and the Google Cloud adapters (Cloud Storage, Firestore transactions, Pub/Sub) | `src/intake/ports.py`, `src/intake/adapters/` |
+| Rule-based extraction from the PDF text layer, and validation and routing | `src/intake/extract.py`, `src/intake/validate.py` |
+| The push-subscription simulator used by the failure tests | `src/intake/simulate.py` |
+| Bucket, notification, subscription with retry and dead-letter policies, route topics, Firestore and Cloud Run in Terraform | `infra/` |
+
+## Testing at zero cost
+
+- **Unit and failure tests** run on the in-memory adapters, on Linux and Windows.
+- **The same state-store contract, plus an end-to-end run, on Google's emulators in CI.**
+  Firestore and Pub/Sub use the official emulator image; Cloud Storage uses fake-gcs-server.
+  A real file in a bucket goes through the real adapters to a real Pub/Sub subscription.
+- **Terraform** is validated in CI and never applied.
+
+```bash
+pip install -e ".[dev,gcp]"
+pytest                       # emulator tests skip unless the emulators are running
+```
+
+## What is not done yet
+
+**Extraction quality is not measured.** The extractor in place reads `Label: value` lines
+from a PDF's text layer: a free, deterministic baseline. Scans and photos have no text layer,
+so today they go to a person. The next step adds a Gemini extractor (structured output, with
+images read directly) and measures field accuracy against public labelled forms, for the rule
+baseline and for Gemini. Until then, this project makes no claim about how accurately
+documents are read; it claims only that each one is handled once.
+
+## Decisions
+
+**A lease per object generation.** The generation, not the file name, identifies a document,
+so a corrected re-upload is processed again, and a duplicate event for the same upload is not.
+
+**The outbox comes before the route.** Saving the outcome first means a crash costs only a
+re-send. The expensive, non-deterministic model call happens once per document.
+
+**Errors say what happens next.** "Unreadable" is permanent and rejected at once; "try later"
+is transient and redelivered with Retry-After; anything else is retried until the dead-letter
+queue. Mixing these up either loops forever on a corrupt file or drops a document because the
+model was busy.
+
+**Push, not pull.** Cloud Run scales to zero between storms, and the subscription owns
+retries, backoff and the dead-letter policy, which are visible in Terraform and in the console.
+
+## Stack
+
+Cloud Storage notifications, Pub/Sub push with retry and dead-letter policies, Cloud Run,
+Firestore transactions, Starlette, pypdf, and Terraform. Tests use Google's Firestore and
+Pub/Sub emulators and fake-gcs-server.
