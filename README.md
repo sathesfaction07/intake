@@ -72,7 +72,9 @@ case as a regression test.
 | The worker: lease, extract, validate, outbox, route | `src/intake/worker.py` |
 | The HTTP endpoint for Pub/Sub push and Eventarc CloudEvents | `src/intake/app.py` |
 | Platform interfaces, with in-memory adapters and the Google Cloud adapters (Cloud Storage, Firestore transactions, Pub/Sub) | `src/intake/ports.py`, `src/intake/adapters/` |
-| Rule-based extraction from the PDF text layer, and validation and routing | `src/intake/extract.py`, `src/intake/validate.py` |
+| Gemini extraction (PDFs and images, structured output) and the rule baseline | `src/intake/gemini.py`, `src/intake/extract.py` |
+| Validation and routing | `src/intake/validate.py` |
+| Extraction evaluations: FUNSD scans, and claim forms typed and scanned | `scripts/evaluate_funsd.py`, `scripts/evaluate_claims.py`, `src/intake/funsd.py` |
 | The push-subscription simulator used by the failure tests | `src/intake/simulate.py` |
 | Bucket, notification, subscription with retry and dead-letter policies, route topics, Firestore and Cloud Run in Terraform | `infra/` |
 
@@ -85,18 +87,60 @@ case as a regression test.
 - **Terraform** is validated in CI and never applied.
 
 ```bash
-pip install -e ".[dev,gcp]"
+pip install -e ".[dev,gcp,gemini]"
 pytest                       # emulator tests skip unless the emulators are running
+
+# extraction accuracy (needs GOOGLE_API_KEY, free tier; FUNSD unpacked under data/raw/funsd)
+python scripts/evaluate_funsd.py run --split test --out runs/funsd-test.jsonl --resume
+python scripts/evaluate_funsd.py report runs/funsd-train.jsonl runs/funsd-test.jsonl
+python scripts/evaluate_claims.py run --resume && python scripts/evaluate_claims.py report runs/claims.jsonl
 ```
 
-## What is not done yet
+The model is never called in CI: the extractor's tests use a fake client.
 
-**Extraction quality is not measured.** The extractor in place reads `Label: value` lines
-from a PDF's text layer: a free, deterministic baseline. Scans and photos have no text layer,
-so today they go to a person. The next step adds a Gemini extractor (structured output, with
-images read directly) and measures field accuracy against public labelled forms, for the rule
-baseline and for Gemini. Until then, this project makes no claim about how accurately
-documents are read; it claims only that each one is handled once.
+## How accurately documents are read
+
+The deployed extractor is Gemini (`gemini-3.1-flash-lite`, on Vertex AI under the worker's own
+identity): one call per document, the PDF or image itself, structured output against the
+claim's five fields. The `Label: value` rules on a PDF's text layer remain as the free
+baseline. Two measurements, both on the Gemini API free tier:
+
+**Real scanned forms (FUNSD, 199 forms, [report](reports/extraction.md)).** The model gets
+each form and the labels on it, and returns the value written for each:
+
+| Test split (50 forms, 885 fields) | Result |
+|:--|--:|
+| Filled fields read exactly (case, spacing and punctuation ignored) | **78%** (74% to 82%) |
+| Average normalised similarity (ANLS) | 0.88 |
+| Filled fields returned as blank | 1.9% |
+| Forms the model could not read | 0 |
+
+**Its confidence is no use for routing.** The model rated 94% of fields 0.99 or higher, and
+those were exactly right 77% of the time. No threshold reaches 98% accuracy. So a scan is
+never routed automatically: its fields reach a reviewer pre-filled, with the reason attached.
+
+The model also sometimes returns a field's own label as its value ("CONFIDENTIAL" for the
+field labelled CONFIDENTIAL), the one clear invention seen. Of the values it returned for
+fields FUNSD marks blank, a third were echoed labels; most of the rest were printed on the form
+beside the label (FUNSD does not link every value), so the 27% "blank but answered" figure is
+an upper bound, not a rate.
+
+**The claim fields themselves ([report](reports/claims.md)).** 24 generated claim forms in
+three layouts with varied label wording, as typed PDFs and as degraded scans:
+
+| | Rules | Gemini |
+|:--|--:|--:|
+| Typed PDFs: fields exactly right | 22% | **100%** |
+| Scans: fields exactly right | 0% (no text layer) | **99%** |
+| Blank fields given a value | 0 of 12 | 0 of 12 |
+
+Generated forms are clean, so their 99-100% is an upper bound; the real scans' 78% is the
+number to plan with. The comparison also found a bug in the rules: a blank field took the
+next line's text as its value. It is fixed, with a test.
+
+**What this decides:** typed PDFs that pass every business rule may route automatically; scans
+always go to a person, pre-filled. Phase 2 of the rollout measures accuracy on reviewers'
+corrections before anything else is automated.
 
 ## Decisions
 
@@ -117,5 +161,5 @@ retries, backoff and the dead-letter policy, which are visible in Terraform and 
 ## Stack
 
 Cloud Storage notifications, Pub/Sub push with retry and dead-letter policies, Cloud Run,
-Firestore transactions, Starlette, pypdf, and Terraform. Tests use Google's Firestore and
+Firestore transactions, Gemini on Vertex AI, Starlette, pypdf, and Terraform. Tests use Google's Firestore and
 Pub/Sub emulators and fake-gcs-server.

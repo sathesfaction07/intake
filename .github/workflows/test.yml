@@ -17,7 +17,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install
-        run: pip install -e ".[dev,gcp]"
+        run: pip install -e ".[dev,gcp,gemini]"
       - name: Lint
         run: |
           ruff check src tests
@@ -51,7 +51,7 @@ jobs:
             for i in $(seq 1 60); do (echo > /dev/tcp/localhost/$port) 2>/dev/null && break; sleep 2; done
           done
       - name: Install
-        run: pip install -e ".[dev,gcp]"
+        run: pip install -e ".[dev,gcp,gemini]"
       - name: Test on the emulators
         run: pytest -q -m emulator -rs
       - name: Emulator logs on failure
@@ -66,7 +66,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[dev,gemini]"
       - name: Test
         shell: bash
         run: pytest -q

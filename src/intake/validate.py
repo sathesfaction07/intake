@@ -74,6 +74,11 @@ def decide(extraction: Extraction, today: date) -> Decision:
             norm[k] = " ".join(f[k].split())
     low = [k for k, c in extraction.confidence.items() if c < MIN_CONFIDENCE]
     reasons += [f"low confidence in {k}" for k in sorted(low)]
+    # Measured (reports/extraction.md): on real scans the model reads 78% of fields exactly
+    # and rates almost all of them 0.99 or higher, so its confidence cannot tell a reviewer
+    # which ones are wrong. A scan's fields are a pre-filled draft, never routed alone.
+    if extraction.medium == "image":
+        reasons.append("read from a scanned image: a reviewer confirms the fields")
 
     return Decision(route="review" if reasons else "auto", reasons=reasons, normalised=norm)
 

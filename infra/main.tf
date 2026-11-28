@@ -35,6 +35,7 @@ resource "google_project_service" "apis" {
     "storage.googleapis.com",
     "firestore.googleapis.com",
     "artifactregistry.googleapis.com",
+    "aiplatform.googleapis.com",
   ])
   service            = each.value
   disable_on_destroy = false
@@ -160,6 +161,13 @@ resource "google_project_iam_member" "worker_state" {
   member  = "serviceAccount:${google_service_account.worker.email}"
 }
 
+# Gemini on Vertex AI reads the documents, as the worker's own identity: no API key exists.
+resource "google_project_iam_member" "worker_reads_with_gemini" {
+  project = var.project_id
+  role    = "roles/aiplatform.user"
+  member  = "serviceAccount:${google_service_account.worker.email}"
+}
+
 resource "google_pubsub_topic_iam_member" "worker_routes" {
   for_each = local.routes
   topic    = google_pubsub_topic.routes[each.value].id
@@ -189,6 +197,18 @@ resource "google_cloud_run_v2_service" "worker" {
       env {
         name  = "INTAKE_MAX_IN_FLIGHT"
         value = tostring(var.max_in_flight)
+      }
+      env {
+        name  = "INTAKE_EXTRACTOR"
+        value = "gemini"
+      }
+      env {
+        name  = "INTAKE_MODEL"
+        value = var.extraction_model
+      }
+      env {
+        name  = "INTAKE_VERTEX_LOCATION"
+        value = var.region
       }
       resources {
         limits = {

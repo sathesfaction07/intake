@@ -56,3 +56,9 @@ variable "max_instances" {
   default     = 10
   description = "Caps spend and the load on downstream systems."
 }
+
+variable "extraction_model" {
+  description = "The Gemini model that reads documents (the one the accuracy report measured)"
+  type        = string
+  default     = "gemini-3.1-flash-lite"
+}

@@ -45,6 +45,7 @@ class Extraction:
     method: str  # "rules" or a model name
     confidence: dict[str, float] = field(default_factory=dict)
     usage: dict[str, int] = field(default_factory=dict)
+    medium: str = "text"  # "text" (a PDF's text layer or a typed PDF) or "image" (a scan)
 
 
 @dataclass

@@ -75,7 +75,8 @@ class RuleExtractor:
             raise UnreadableDocument("the document has no extractable text (a scan?)")
         fields: dict[str, str] = {}
         for name, label in LABELS.items():
-            m = re.search(rf"(?im)^\s*(?:{label})\s*[:\-]\s*(.+?)\s*$", text)
+            # [ \t], not \s: a blank field must not swallow the next line as its value.
+            m = re.search(rf"(?im)^[ \t]*(?:{label})[ \t]*[:\-][ \t]*(\S.*?)[ \t]*$", text)
             if m:
                 fields[name] = m.group(1).strip()
         return Extraction(fields=fields, method=self.method, confidence={k: 1.0 for k in fields})
