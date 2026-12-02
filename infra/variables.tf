@@ -31,8 +31,9 @@ variable "ack_deadline_seconds" {
 }
 
 variable "max_delivery_attempts" {
-  type    = number
-  default = 10
+  type        = number
+  default     = 30
+  description = "Refusals during a storm count as attempts; 30 rides out twice the hourly capacity."
 }
 
 variable "min_backoff_seconds" {

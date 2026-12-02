@@ -24,6 +24,7 @@ and skipped others.
 | Some documents are corrupt or blank | Retrying them forever is as bad as losing them. They need a clear rejection with a reason |
 | Reviewers re-read whole documents to find what is wrong | Route to a person with the reasons attached |
 | Large claims always need an adjuster | Claims above the automatic limit go to review whatever the model says |
+| In a storm, every refusal counts as a delivery attempt | With Pub/Sub's usual 10 attempts, a storm of 20,000 documents an hour dead-letters 265 good ones. The limit is now 30 |
 | The model rates nearly every value it reads 0.99 confident, right or wrong | Its confidence cannot decide routing. Scans go to a reviewer pre-filled; only typed PDFs that pass every rule may route automatically |
 
 **Deliberately not built:**
@@ -55,6 +56,7 @@ and skipped others.
 | The model is called once per document | **Measured:** after a routing failure the stored outcome is re-sent, and the extraction count stays at 1 | same |
 | Works on Google's own services | The state contract and an end-to-end run pass on the Firestore, Pub/Sub and Cloud Storage emulators | the `emulators` job in CI |
 | The deployed timings cannot strand documents | The lease expires inside the retry window, and Terraform defaults equal the code's | `pytest tests/test_infra.py` |
+| Storms clear without losing documents | **Measured in simulation, through the real worker:** 40,000 documents in an hour (twice the hourly capacity at an assumed 300 model requests a minute) are all routed, none dead-lettered, each read by the model once; with the old limit of 10 attempts, 11,908 were dead-lettered | `python scripts/storm.py` ([report](reports/throughput.md)) |
 | Gemini reads real scans | **Measured:** on FUNSD's 50 test forms, 78% (74% to 82%) of 885 filled fields read exactly, ANLS 0.88, no form unreadable | `python scripts/evaluate_funsd.py report ...` |
 | Its confidence cannot route | **Measured:** 94% of fields rated 0.99 or higher; those are exactly right 77% of the time; no threshold reaches 98% | same |
 | Gemini beats the rules on claim fields | **Measured:** on 24 generated claim forms, typed: 100% vs 22% of fields; scanned: 99% vs 0%; no blank field given a value | `python scripts/evaluate_claims.py report runs/claims.jsonl` |
@@ -65,8 +67,10 @@ and skipped others.
 the generated claim forms are claim forms, but clean. The real number comes from phase 2:
 reviewer corrections on the customer's own documents, by field and by medium.
 
-**Real volumes.** The simulator proves correctness, not throughput. Throughput comes from the
-shadow phase.
+**Real volumes and the real quota.** The storm numbers come from a simulation: the worker,
+leases, outbox and retry rules are the production code, but the model's quota (300 a minute)
+and the spread of its latency are assumptions. Shadow traffic measures both, and the attempt
+limit is re-checked against them before automation.
 
 ## Rollout plan
 
@@ -98,5 +102,10 @@ shadow phase.
   94% of fields and right 77% of the time, and token log-probabilities are not available on
   the lite models. A per-field confidence that tracks accuracy would let document pipelines
   route automatically on evidence rather than on rules alone.
+- **Backpressure should not spend delivery attempts.** A push endpoint answering 429 because
+  it is busy is asking to be called later, not reporting a failure, yet each 429 counts toward
+  the dead-letter limit. In a storm that dead-letters good documents (11,908 of 40,000 in an
+  hour with 10 attempts). Not counting 429s, or a separate limit for them, would remove the
+  trade-off between surviving storms and dead-lettering real failures quickly.
 - **Retry-After on push:** Pub/Sub push uses its own backoff and does not read Retry-After.
   Honouring it would let a quota-limited worker say exactly when to come back.

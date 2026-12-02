@@ -184,7 +184,7 @@ def test_quota_errors_are_retried_with_backoff_then_succeed():
 
 
 def test_persistent_failures_end_in_the_dead_letter_queue():
-    h = Harness(extractor=Flaky([RuntimeError("bug")] * 10))
+    h = Harness(extractor=Flaky([RuntimeError("bug")] * config.MAX_DELIVERY_ATTEMPTS))
     ref = h.upload("i.pdf", claim_pdf())
     h.sub.publish(ref)
     h.sub.run()

@@ -11,7 +11,11 @@ from __future__ import annotations
 PROCESSING_TIMEOUT_S = 120  # Cloud Run request timeout; one document must finish within it
 LEASE_TTL_S = PROCESSING_TIMEOUT_S  # a lease outlives a live worker, never a dead one by much
 ACK_DEADLINE_S = 150  # the subscription waits a little longer than the request can run
-MAX_DELIVERY_ATTEMPTS = 10
+# 30, not Pub/Sub's common 10: every refusal in a storm (no free slot, model quota) counts as an
+# attempt, and with 10 a storm of 20,000 documents an hour dead-letters good documents. 30
+# rides out a storm at twice the hourly capacity, and a broken document still reaches the
+# dead-letter queue within about 4 hours (reports/throughput.md).
+MAX_DELIVERY_ATTEMPTS = 30
 MIN_BACKOFF_S = 10
 MAX_BACKOFF_S = 600
 

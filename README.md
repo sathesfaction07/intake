@@ -29,7 +29,7 @@ can prove it".
               ▼
            Pub/Sub topic ──► push subscription ──► Cloud Run worker
               retries with backoff 10 s → 600 s       │ lease the document version (Firestore transaction)
-              after 10 attempts → dead-letter topic   │ read the file, extract fields, validate
+              after 30 attempts → dead-letter topic   │ read the file, extract fields, validate
                                                       │ save the outcome  (outbox)
                                                       │ publish to its route, mark routed
                                                       ▼
@@ -45,7 +45,7 @@ can prove it".
 | Routing fails after extraction | The outcome is already saved (outbox). The redelivery re-sends it **without calling the model again** | `test_a_routing_failure_reuses_the_stored_outcome` |
 | The model returns 429 | The worker answers 503; Pub/Sub redelivers with the subscription's exponential backoff. The simulator ignores Retry-After, as Pub/Sub push does | `test_quota_errors_are_retried_…` |
 | A corrupt PDF, a scan, an image with no model | Rejected once, with the reason. Never retried, because it would never succeed | `test_unreadable_files_are_rejected_once_…` |
-| An unexpected bug | 500, retried, and after 10 attempts the message goes to the dead-letter topic with its error history in Firestore | `test_persistent_failures_end_in_the_dead_letter_queue` |
+| An unexpected bug | 500, retried, and after 30 attempts (about 4 hours) the message goes to the dead-letter topic with its error history in Firestore | `test_persistent_failures_end_in_the_dead_letter_queue` |
 | Too much work for one instance | Past 4 documents in flight the worker answers 429 at once, so Pub/Sub slows down instead of the instance queueing work it cannot finish | `test_capacity_limit_…` |
 
 **A chaos run.** 100 documents with random crashes, quota errors, duplicate deliveries and
@@ -60,10 +60,28 @@ numbers:
 
 - the lease and the Cloud Run timeout are 120 s;
 - the ack deadline is 150 s;
-- Pub/Sub makes up to 10 attempts.
+- Pub/Sub makes up to 30 attempts (see the next finding).
 
 A test keeps the Terraform defaults equal to those numbers, and another keeps the stranding
 case as a regression test.
+
+**A second finding: storms dead-letter good documents.** Every refusal during a storm (no
+free slot, or the model's quota) counts as a delivery attempt, and Pub/Sub dead-letters a
+message when attempts run out. A storm simulation through the real worker
+([report](reports/throughput.md)), with the deployed 40 documents in flight, a model quota of
+300 requests a minute (an assumption) and the latency measured on FUNSD:
+
+| Storm, arriving over an hour | Dead-lettered with 10 attempts | With 30 (deployed) |
+|:--|--:|--:|
+| 10,000 documents | 0 | 0 |
+| 20,000 | 265 | 0 |
+| 40,000 (twice the hourly capacity) | 11,908 | 0 |
+
+The limit is now 30: storms up to twice the hourly capacity clear with nothing lost, at the
+cost of a document that keeps failing for a real reason taking about 4 hours, not 40
+minutes, to reach the dead-letter queue. In every run each routed document was read by the
+model exactly once. On the free tier's 15 requests a minute, even a 3,000-document storm
+dead-letters some: production must run on Vertex AI's quota.
 
 ## What is in the repository
 
@@ -94,6 +112,7 @@ pytest                       # emulator tests skip unless the emulators are runn
 python scripts/evaluate_funsd.py run --split test --out runs/funsd-test.jsonl --resume
 python scripts/evaluate_funsd.py report runs/funsd-train.jsonl runs/funsd-test.jsonl
 python scripts/evaluate_claims.py run --resume && python scripts/evaluate_claims.py report runs/claims.jsonl
+python scripts/storm.py      # throughput and storms in simulated time; no cloud, no model
 ```
 
 The model is never called in CI: the extractor's tests use a fake client.
