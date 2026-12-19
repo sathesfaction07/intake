@@ -1,5 +1,25 @@
 # Intake
 
+## In plain words
+
+An insurance team types claim forms into a computer by hand, from emails, scans and phone photos. After
+every storm the pile grows. An earlier attempt to automate it lost some forms and filed others twice.
+
+- **Why it matters:** a lost form is a family waiting for money that isn't coming. A form filed twice
+  may be paid twice.
+- **Why the usual fix isn't enough:** "use AI to read the forms" doesn't stop forms being lost. The AI
+  also can't tell when it is wrong: it was almost certain about 94% of what it read, and right about
+  77% of that.
+- **What this does:** tracks every form from arrival to decision, carries on after a breakdown without
+  repeating work, and sends uncertain forms to a person with the details already filled in.
+- **Result:** in a test of 100 documents with constant breakdowns, every one was accounted for and none
+  was handled twice. The AI read 78% of the details on real scans exactly right, so a person still
+  checks them.
+- **Why a forward deployed engineer:** the team asked for one thing and needed another. That came from
+  looking at how their last attempt failed.
+
+## For engineers
+
 Claim documents dropped into a Cloud Storage bucket become routed decisions (approve
 automatically, send to a person with reasons, or reject as unreadable) exactly once.
 That holds even though Pub/Sub delivers at least once, Cloud Run instances die mid-document,
